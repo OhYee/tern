@@ -512,15 +512,15 @@ pub fn trust(spec: &HostSpec, fingerprint: &str) -> io::Result<()> {
 pub fn warm_relay(spec: &HostSpec, options: &Options) {
 	let (spec, known_hosts) = (spec.clone(), options.known_hosts.clone());
 	relay::warm(move || {
-		if spec.endpoint_id().is_some() {
-			return true;
+		if let Some(id) = spec.endpoint_id() {
+			return Some(id);
 		}
 		let known = KnownHosts::at(known_hosts);
-		known.pinned(&spec.authority()).is_some_and(|key| {
+		known.pinned(&spec.authority()).and_then(|key| {
 			known
 				.ways(&key)
 				.iter()
-				.any(|authority| spec::endpoint_id(authority).is_some())
+				.find_map(|authority| spec::endpoint_id(authority))
 		})
 	});
 }
@@ -1380,12 +1380,8 @@ impl Watch {
 impl Dialer {
 	/// The process's relay client, made on first use (off the loop: making
 	/// it blocks until it is bound).
-	async fn relay(&self) -> Result<relay::Client, ConnectError> {
-		let made = self.relay.lock().clone();
-		if let Some(client) = made {
-			return Ok(client);
-		}
-		let made = match stencil_os::unblock(stencil_thread::Qos::User, relay::client).await {
+	async fn relay(&self, id: NodeId) -> Result<relay::Client, ConnectError> {
+		let made = match stencil_os::unblock(stencil_thread::Qos::User, move || relay::client(id)).await {
 			Ok(made) => made.map_err(|e| ConnectError::unreachable(format!("relay: {e}")))?,
 			Err(e) => return Err(ConnectError::unreachable(e)),
 		};
@@ -2201,8 +2197,9 @@ impl Link {
 					"a host reached by endpoint id takes SSH keys, not Tailscale identities",
 				)));
 			},
-			Leg::Relay(..) => {
-				let relay = relay::infra().relay.map(|target| target.url.to_string());
+			Leg::Relay(id, _) => {
+				let relay = relay::infra(Some(*id)).map_err(ConnectError::unreachable)?
+					.relay.map(|target| target.url.to_string());
 				(Way::Relay { id: lane.spec.host.clone(), relay }, None, false)
 			},
 		};
@@ -2282,7 +2279,7 @@ impl Link {
 				Ok((Conn::from(conn), None))
 			},
 			Leg::Relay(id, config) => {
-				let client = dialer.relay().await?;
+				let client = dialer.relay(*id).await?;
 				let memo = self.memo.clone();
 				let (conn, up) =
 					relay::connect(&client, *id, config.clone(), self.options.timeout, memo)

@@ -605,7 +605,10 @@ fn found(app: &mut Tern, url: String) {
 	touch::haptic(app, Haptic::Medium);
 	app.scan.found = Some(Found {
 		url,
-		name: link.name,
+		name: match &link.relay {
+			Some(url) => format!("{} · {}", url.origin().ascii_serialization(), link.name),
+			None => link.name,
+		},
 		user: link.user,
 		key: short_key(&link.fingerprint),
 		expires: link.expires,

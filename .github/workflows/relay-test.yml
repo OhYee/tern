@@ -59,3 +59,9 @@ jobs:
           path: dist/
           retention-days: 14
           if-no-files-found: error
+      - name: Check pairing links
+        if: runner.os == 'macOS'
+        run: |
+          cargo test --locked -p tern --lib daemon::remote::pair::tests:: | tee "$RUNNER_TEMP/pair-tests.log"
+          grep 'custom_relay_round_trip .* ok' "$RUNNER_TEMP/pair-tests.log"
+          grep 'test result: ok' "$RUNNER_TEMP/pair-tests.log"

@@ -1574,6 +1574,9 @@ impl Session {
 	/// # Errors
 	/// When every host slot is taken.
 	pub fn pair_host(&mut self, link: &remote::pair::Link) -> Result<HostId, String> {
+		if !self.ephemeral {
+			link.remember_relay()?;
+		}
 		let spec = link.spec();
 		let address = spec.to_string();
 		let found = self

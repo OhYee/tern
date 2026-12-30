@@ -49,7 +49,7 @@ const MAX_LINK: usize = 1024;
 /// The longest host name or user a link may carry.
 const MAX_NAME: usize = 64;
 /// The link's fields given once, in [`Link::parse`]'s order.
-const FIELDS: [&str; 8] = ["v", "id", "fp", "name", "user", "key", "exp", "addr"];
+const FIELDS: [&str; 9] = ["v", "id", "fp", "name", "user", "key", "exp", "addr", "relay"];
 /// The field each address past the first goes in, once per address: Terns
 /// that read only `addr` skip it (a second `addr` would fail their parse).
 const ALT: &str = "alt";
@@ -93,6 +93,8 @@ pub struct Link {
 	/// private network it is on, best first (the first in `addr`, the rest
 	/// in [`ALT`]).
 	pub addrs:       Vec<SocketAddr>,
+	/// Optional HTTPS origin for this endpoint's relay.
+	pub relay:       Option<url::Url>,
 }
 
 /// Why a link is not a pairing link Tern takes.
@@ -137,6 +139,42 @@ pub enum LinkError {
 	/// An address that is not `ip:port`, or more than [`MAX_ADDRS`].
 	#[error("{}", stencil_i18n::tr!("daemon.remote_pair.link_s_address_valid"))]
 	BadAddr,
+	/// Only a bare HTTPS origin is accepted, never credentials or paths.
+	#[error("Invalid HTTPS relay origin")]
+	BadRelay,
+}
+
+pub(super) fn origin(value: &str) -> Result<url::Url, LinkError> {
+	let url = url::Url::parse(value).map_err(|_| LinkError::BadRelay)?;
+	if url.scheme() != "https" || url.host().is_none() || url.port() == Some(0)
+		|| !url.username().is_empty() || url.password().is_some() || url.path() != "/"
+		|| url.query().is_some() || url.fragment().is_some()
+		|| value.chars().any(|c| c.is_control() || c.is_whitespace())
+	{
+		return Err(LinkError::BadRelay);
+	}
+	Ok(url)
+}
+
+pub(super) fn configured() -> Result<Option<url::Url>, String> {
+	match std::env::var("TERN_RELAY_URL") {
+		Ok(value) => origin(&value).map(Some).map_err(|e| e.to_string()),
+		Err(std::env::VarError::NotPresent) => Ok(None),
+		Err(e) => Err(e.to_string()),
+	}
+}
+
+fn relay_path(id: NodeId) -> Option<std::path::PathBuf> {
+	super::known_hosts_path().map(|p| p.with_file_name(format!("relay-{}", id.to_base32())))
+}
+
+pub(super) fn saved(id: NodeId) -> Result<Option<url::Url>, String> {
+	let Some(path) = relay_path(id) else { return Ok(None) };
+	match std::fs::read_to_string(path) {
+		Ok(value) => origin(&value).map(Some).map_err(|e| e.to_string()),
+		Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+		Err(e) => Err(e.to_string()),
+	}
 }
 
 /// Whether `url` is meant as a pairing link (whatever is wrong with it):
@@ -149,6 +187,16 @@ pub fn is_pair_link(url: &str) -> bool {
 }
 
 impl Link {
+	/// Remember only the approved origin. Never persist the pairing link or code.
+	pub(crate) fn remember_relay(&self) -> Result<(), String> {
+		let Some(url) = &self.relay else { return Ok(()) };
+		let path = relay_path(self.id).ok_or_else(|| String::from("Missing config directory"))?;
+		if let Some(parent) = path.parent() {
+			std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+		}
+		std::fs::write(path, url.as_str()).map_err(|e| e.to_string())
+	}
+
 	/// Reads a pairing link.
 	///
 	/// # Errors
@@ -170,7 +218,7 @@ impl Link {
 		{
 			return Err(LinkError::NotPair);
 		}
-		let mut fields: [Option<String>; 8] = Default::default();
+		let mut fields: [Option<String>; FIELDS.len()] = Default::default();
 		let mut alts = Vec::new();
 		for (key, value) in parsed.query_pairs() {
 			if key == ALT {
@@ -185,7 +233,8 @@ impl Link {
 			}
 			fields[at] = Some(value.into_owned());
 		}
-		let [v, id, fp, name, user, key, exp, addr] = fields;
+		let [v, id, fp, name, user, key, exp, addr, relay] = fields;
+		let relay = relay.as_deref().map(origin).transpose()?;
 		if v.ok_or(LinkError::Missing("version"))? != VERSION {
 			return Err(LinkError::Version);
 		}
@@ -231,7 +280,7 @@ impl Link {
 			.map(|a| a.parse::<SocketAddr>().map_err(|_| LinkError::BadAddr))
 			.collect::<Result<_, _>>()?;
 		let expires = exp.and_then(|e| e.parse::<i64>().ok());
-		Ok(Self { id, fingerprint, name: name.to_owned(), user, secret, expires, addrs })
+		Ok(Self { id, fingerprint, name: name.to_owned(), user, secret, expires, addrs, relay })
 	}
 
 	/// The link as text (what the QR code encodes).
@@ -253,6 +302,9 @@ impl Link {
 		}
 		for addr in addrs {
 			query.append_pair(ALT, &addr.to_string());
+		}
+		if let Some(url) = &self.relay {
+			query.append_pair("relay", url.as_str());
 		}
 		format!("{SCHEME}://pair?{}", query.finish())
 	}
@@ -695,6 +747,7 @@ pub fn restart_replaced_service() {
 /// user has no name; for people.
 #[cfg(desktop)]
 pub fn code(dir: &Path, now: i64) -> Result<(Link, Offer), String> {
+	let relay = configured()?;
 	let (id, fingerprint) = host_key(dir).map_err(|e| {
 		stencil_i18n::tr!("files_carly.pair_sheet.the_host_key_e", e = stencil_i18n::Arg::display(&e))
 	})?;
@@ -720,7 +773,11 @@ pub fn code(dir: &Path, now: i64) -> Result<(Link, Offer), String> {
 		secret: offer.secret.clone(),
 		expires: Some(offer.expires),
 		addrs: network_addrs(),
+		relay,
 	};
+	if link.to_url().len() > MAX_LINK {
+		return Err(LinkError::TooLong.to_string());
+	}
 	Ok((link, offer))
 }
 
@@ -822,11 +879,24 @@ mod tests {
 			name: String::from("Can's MacBook Pro"),
 			user: String::from("can"),
 			secret: URL_SAFE_NO_PAD.encode([9; SECRET_LEN]),
+			relay: None,
 			expires: None,
 			addrs: vec![
 				SocketAddr::from(([100, 64, 1, 2], 8376)),
 				SocketAddr::from(([100, 96, 3, 4], 8376)),
 			],
+		}
+	}
+
+	#[test]
+	fn custom_relay_round_trip() {
+		let mut link = link();
+		link.relay = Some(origin("https://relay.example:8443").unwrap());
+		let url = link.to_url();
+		assert_eq!(Link::parse(&url).unwrap(), link);
+		assert!(Link::parse(&format!("{url}&relay=https://other.example")).is_err());
+		for bad in ["http://relay.example", "https://a:b@relay.example", "https://relay.example/node", "https://relay.example?q=1"] {
+			assert!(origin(bad).is_err());
 		}
 	}
 

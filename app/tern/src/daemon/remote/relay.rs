@@ -47,7 +47,6 @@ pub(super) struct Client {
 	/// Punches direct paths to hosts before (or beside) the relay.
 	pub punch:   Puncher,
 	/// The relay and the proxy it is reached through.
-	#[cfg_attr(not(desktop), expect(dead_code, reason = "only the desktop doctor reads it"))]
 	pub infra:   Infra,
 }
 
@@ -84,7 +83,7 @@ pub(super) enum DialError {
 }
 
 /// The process's client, once made.
-static CLIENT: Mutex<Option<Client>> = Mutex::new(None);
+static CLIENTS: Mutex<Vec<Client>> = Mutex::new(Vec::new());
 
 /// Tern's relay: the node route (`/node`) of the omp relay service (the
 /// platform repo's `apps/relay`). Until that route is deployed, a node on
@@ -108,9 +107,9 @@ static WARMING: AtomicBool = AtomicBool::new(false);
 /// the relay is up, or on its way, by the time the dial needs it. Returns
 /// at once; does nothing when the client is made, being made, or being
 /// warmed already.
-pub(super) fn warm(needed: impl FnOnce() -> bool + Send + 'static) {
+pub(super) fn warm(needed: impl FnOnce() -> Option<NodeId> + Send + 'static) {
 	// Locked: a dial is making it now.
-	if !CLIENT.try_lock().is_some_and(|slot| slot.is_none()) {
+	if CLIENTS.try_lock().is_none() {
 		return;
 	}
 	if WARMING.swap(true, Ordering::AcqRel) {
@@ -118,8 +117,8 @@ pub(super) fn warm(needed: impl FnOnce() -> bool + Send + 'static) {
 	}
 	let spawned =
 		stencil_thread::Builder::new("tern-relay-warm", stencil_thread::Qos::User).spawn(move || {
-			if needed()
-				&& let Err(error) = client()
+			if let Some(id) = needed()
+				&& let Err(error) = client(id)
 			{
 				tracing::debug!(error = %error, "cannot warm the relay client");
 			}
@@ -132,8 +131,14 @@ pub(super) fn warm(needed: impl FnOnce() -> bool + Send + 'static) {
 
 /// The relay this process dials through and how it reaches it: Tern's, or
 /// the test hook's.
-pub(super) fn infra() -> Infra {
-	OVERRIDE.lock().clone().unwrap_or_else(default_infra)
+pub(super) fn infra(id: Option<NodeId>) -> Result<Infra, String> {
+	if let Some(test) = OVERRIDE.lock().clone() {
+		return Ok(test);
+	}
+	if let Some(id) = id && let Some(url) = super::pair::saved(id)? {
+		return Ok(Infra::relay(url));
+	}
+	Ok(super::pair::configured()?.map_or_else(default_infra, Infra::relay))
 }
 
 /// Identifies both Tern dialers and `tern remote serve` on node upgrades.
@@ -148,16 +153,21 @@ pub(super) fn user_agent() -> HeaderValue {
 /// # Errors
 /// When it cannot be made (tried again next time), or no relay is
 /// configured.
-pub(super) fn client() -> Result<Client, String> {
+pub(super) fn client(id: NodeId) -> Result<Client, String> {
 	let _span = tracing::debug_span!("relay_client").entered();
-	let mut slot = CLIENT.lock();
-	if let Some(client) = &*slot {
-		return Ok(client.clone());
-	}
-	let infra = infra();
+	let infra = infra(Some(id))?;
 	let Some(target) = infra.relay.clone() else {
 		return Err(String::from("no relay configured"));
 	};
+	let mut clients = CLIENTS.lock();
+	if let Some(client) = clients.iter().find(|c| {
+		c.infra.relay.as_ref().is_some_and(|r| r.url == target.url && r.ca == target.ca)
+	}) {
+		return Ok(client.clone());
+	}
+	if clients.len() >= 16 {
+		return Err(String::from("Too many active relays"));
+	}
 	let identity = RelayIdentity::ephemeral().map_err(|e| e.to_string())?;
 	let (tx, rx) = flume::bounded(1);
 	stencil_thread::Builder::new("tern-relay", stencil_thread::Qos::User)
@@ -201,7 +211,7 @@ pub(super) fn client() -> Result<Client, String> {
 	let client = rx
 		.recv()
 		.map_err(|_| String::from("the relay thread stopped"))??;
-	*slot = Some(client.clone());
+	clients.push(client.clone());
 	Ok(client)
 }
 

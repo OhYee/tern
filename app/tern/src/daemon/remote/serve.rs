@@ -397,7 +397,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
 		access:          None,
 		authorized_keys: None,
 		state_dir:       None,
-		relay:           default_infra(),
+		relay:           super::pair::configured()?.map_or_else(default_infra, Infra::relay),
 		punch:           PunchConfig::for_server(),
 	};
 	let mut ca = None;

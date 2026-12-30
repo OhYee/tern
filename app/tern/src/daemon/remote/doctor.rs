@@ -587,7 +587,13 @@ fn relay_checks(
 	punch: bool,
 	report: &mut Report,
 ) {
-	let infra = super::relay::infra();
+	let infra = match super::relay::infra(id.and_then(spec::endpoint_id)) {
+		Ok(infra) => infra,
+		Err(error) => {
+			report.add(Check::warn("relay", error));
+			return;
+		},
+	};
 	let probed = runtime.block_on(diag::probe_relay(&infra, RELAY_TIMEOUT));
 	report.add(relay_check(&infra, &probed, needed));
 	let Some((id, peer)) = id.and_then(|id| Some((id, spec::endpoint_id(id)?))) else {
@@ -597,7 +603,7 @@ fn relay_checks(
 		));
 		return;
 	};
-	let client = match super::relay::client() {
+	let client = match super::relay::client(peer) {
 		Ok(client) => client,
 		Err(error) => {
 			report.add(Check::warn(

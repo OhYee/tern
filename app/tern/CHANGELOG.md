@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- Set `TERN_RELAY_URL` to an HTTPS relay when serving and pairing. Scanning the code remembers that relay for the paired host.
+
 ## 1.0.7
 
 ### Changed
