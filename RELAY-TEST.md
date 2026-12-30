@@ -5,10 +5,18 @@ pairing URL. The host ID, fingerprint, short-lived pairing code, expiry and
 direct address candidates use the upstream format. No additional discovery
 server is needed. Use an isolated test account and device.
 
-1. Run a compatible v4 relay with a publicly trusted certificate and allow the
-   serving host's endpoint ID. Set the same origin in **both** the serving
-   process and the process displaying the QR. A shell variable does not
-   change a running service or a GUI opened through Finder.
+1. Run compatible v4 relays with publicly trusted certificates and allow the
+   host's endpoint ID on each one. Add this field to the host's settings.json
+   and restart the user service and QR process. Omitted or empty means
+   `https://my.omp.sh` alone. A nonempty list replaces the default.
+
+   ```json
+   { "relay_urls": ["https://my.omp.sh", "https://relay.example.com"] }
+   ```
+
+   Up to eight unique origins may be configured. The user service registers
+   the same host ID on each. Additional endpoints bind ephemeral UDP ports
+   on the same interface. Direct UDP 8376 remains on the first endpoint.
 2. In the extracted macOS bundle, run these in separate terminals as the same
    user. Use a test account with session sharing enabled and no other Tern
    service. An installed user service can instead use the upstream
@@ -16,14 +24,21 @@ server is needed. Use an isolated test account and device.
    service, use the desktop Connect from mobile sheet.
 
    ```sh
-   TERN_RELAY_URL=https://relay.example.com ./Tern.app/Contents/MacOS/tern remote serve --user
-   TERN_RELAY_URL=https://relay.example.com ./Tern.app/Contents/MacOS/tern remote pair
+   ./Tern.app/Contents/MacOS/tern remote serve --user
+   ./Tern.app/Contents/MacOS/tern remote pair
    ```
 
-3. Start the test Android app, scan and check the origin and host fingerprint
+3. Start the test Android app, scan the single code and tap Relay to cycle
+   through the advertised origins. Check the selected origin and host fingerprint
    before confirming. A confirmed custom origin is saved by endpoint ID in
-   the config directory (`relay-<base32 id>`). Reopening uses the saved URL,
-   then the environment if no mapping exists, then the original default.
+   the config directory (`relay-<base32 id>`). A one-process override takes
+   precedence over a saved choice, then the first configured URL, then the
+   original default. For example, use
+   `TERN_RELAY_URL=https://relay.example.com tern remote windows user@ID`
+   to select a relay for one invocation, or apply the same prefix to
+   `tern remote pair` to advertise just one URL. The QR must fit 1024 bytes.
+   Desktop pairing uses the first advertised relay. A running GUI does not
+   inherit a new invocation's environment.
    An invalid configured origin fails the relay leg. Direct links remain usable.
    A new custom code updates that host's mapping. Disconnect first. To clear
    it remove the corresponding mapping with the app stopped.

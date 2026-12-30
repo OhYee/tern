@@ -855,7 +855,7 @@ pub fn pair(app: &mut Tern, link: crate::daemon::remote::pair::Link) {
 	let mut facts =
 		vec![tr!("stage.ask.address", link_spec = stencil_i18n::Arg::display(&(link.spec())),)];
 	if let Some(relay) = &link.relay {
-		facts.push(format!("Relay · {relay}"));
+		facts.push(format!("Relay · {relay}").into());
 	}
 	if !link.addrs.is_empty() {
 		let addrs: Vec<String> = link.addrs.iter().map(ToString::to_string).collect();

@@ -360,6 +360,8 @@ fn headless_code() -> Code {
 		secret: URL_SAFE_NO_PAD.encode([42; SECRET_LEN]),
 		expires: None,
 		addrs: vec![std::net::SocketAddr::from(([100, 101, 102, 103], 8376))],
+		relay: None,
+		alternatives: Vec::new(),
 	};
 	let qr = Arc::new(Qr::encode(&link.to_url()).unwrap_or(Qr { size: 0, dark: Vec::new() }));
 	Code { link, offer: String::from("00000000"), expires: HEADLESS_NOW + LIFETIME, dir: None, qr }

@@ -142,6 +142,8 @@ mod tests {
 			secret: URL_SAFE_NO_PAD.encode([5; SECRET_LEN]),
 			expires: None,
 			addrs: Vec::new(),
+			relay: None,
+			alternatives: Vec::new(),
 		};
 		let address = link.spec().to_string();
 		let paired = |app: &Tern| app.session.hosts().iter().any(|h| h.address() == address);
@@ -175,6 +177,8 @@ mod tests {
 			secret: URL_SAFE_NO_PAD.encode([5; SECRET_LEN]),
 			expires: None,
 			addrs: Vec::new(),
+			relay: None,
+			alternatives: Vec::new(),
 		};
 		// By its address: this machine may share the name.
 		let address = link.spec().to_string();

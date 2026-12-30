@@ -15,7 +15,7 @@ versions (`src/changelog.rs`).
 
 ### Added
 
-- Set `TERN_RELAY_URL` to an HTTPS relay when serving and pairing. Scanning the code remembers that relay for the paired host.
+- Set `relay_urls` to register a user host on multiple relays. Scan one code and tap Relay to choose which one to use.
 
 ## 1.0.7
 

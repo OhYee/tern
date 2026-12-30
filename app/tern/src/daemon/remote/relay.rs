@@ -135,10 +135,13 @@ pub(super) fn infra(id: Option<NodeId>) -> Result<Infra, String> {
 	if let Some(test) = OVERRIDE.lock().clone() {
 		return Ok(test);
 	}
+	if let Some(url) = super::pair::explicit()? {
+		return Ok(Infra::relay(url));
+	}
 	if let Some(id) = id && let Some(url) = super::pair::saved(id)? {
 		return Ok(Infra::relay(url));
 	}
-	Ok(super::pair::configured()?.map_or_else(default_infra, Infra::relay))
+	Ok(super::pair::configured()?.into_iter().next().map_or_else(default_infra, Infra::relay))
 }
 
 /// Identifies both Tern dialers and `tern remote serve` on node upgrades.

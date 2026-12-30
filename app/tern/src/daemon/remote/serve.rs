@@ -189,6 +189,8 @@ struct Args {
 	/// `--relay`, `--relay-ca`: the relay clients with no direct way reach
 	/// the service through (none with `--relay none`).
 	relay:           Infra,
+	/// Additional relay-only entry points share the host key and login policy.
+	extra_relays:    Vec<url::Url>,
 	/// How the service finds addresses to offer: no STUN servers with
 	/// `--no-stun`, no router port mapping with `--no-portmap`.
 	punch:           PunchConfig,
@@ -397,10 +399,12 @@ fn parse(args: &[String]) -> Result<Args, String> {
 		access:          None,
 		authorized_keys: None,
 		state_dir:       None,
-		relay:           super::pair::configured()?.map_or_else(default_infra, Infra::relay),
+		relay:           default_infra(),
+		extra_relays:    Vec::new(),
 		punch:           PunchConfig::for_server(),
 	};
 	let mut ca = None;
+	let mut explicit_relay = false;
 	let mut it = args.iter();
 	while let Some(arg) = it.next() {
 		let mut value = || {
@@ -422,6 +426,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
 			"--authorized-keys" => out.authorized_keys = Some(PathBuf::from(value()?)),
 			"--state-dir" => out.state_dir = Some(PathBuf::from(value()?)),
 			"--relay" => {
+				explicit_relay = true;
 				let value = value()?;
 				out.relay.relay = if value == "none" {
 					None
@@ -443,7 +448,17 @@ fn parse(args: &[String]) -> Result<Args, String> {
 			},
 		}
 	}
+	if !explicit_relay && out.user {
+		let mut urls = super::pair::configured()?.into_iter();
+		if let Some(first) = urls.next() {
+			out.relay = Infra::relay(first);
+			out.extra_relays = urls.collect();
+		}
+	}
 	if let Some(ca) = ca {
+		if !out.extra_relays.is_empty() {
+			return Err(String::from("--relay-ca requires a single relay"));
+		}
 		let Some(target) = &mut out.relay.relay else {
 			return Err(String::from("--relay-ca is for a relay; --relay none has none"));
 		};
@@ -734,12 +749,12 @@ pub(super) fn main(args: &[String]) -> ExitCode {
 		});
 		// The link lives as long as the endpoint: until the service stops.
 		let punch::Bound { endpoint, link, direct, punch } = match gate::bind_dual_stack(
-			config,
+			config.clone(),
 			args.listen,
 			DEFAULT_PORT,
 			relaying,
 			Candidates::Interfaces,
-			args.punch,
+			args.punch.clone(),
 		) {
 			Ok(bound) => bound,
 			Err(error) => {
@@ -756,6 +771,28 @@ pub(super) fn main(args: &[String]) -> ExitCode {
 				});
 			},
 		};
+		// A Bound owns one relay and its QUIC socket. Keep the configured port
+		// on the primary endpoint. Other sockets keep the requested interface.
+		let mut extra = Vec::new();
+		for url in &args.extra_relays {
+			let relaying = Relaying {
+				identity: RelayIdentity::of(&host),
+				target: RelayTarget::new(url.clone()),
+				proxy: args.relay.proxy.clone(),
+				user_agent: Some(user_agent()),
+			};
+			let addr = args.listen.map(|a| SocketAddr::new(a.ip(), 0));
+			let other = gate::bind_dual_stack(
+				config.clone(), addr, 0, Some(relaying), Candidates::Interfaces, args.punch.clone(),
+			).map_err(|error| fail(&format!("{url}: {error}")))?;
+			if let Some(link) = &other.link {
+				tokio::spawn(watch_relay(link.clone(), url.clone()));
+			}
+			let task = tokio::spawn(accept_loop(
+				Arc::clone(&server), other.endpoint.clone(), Some(other.direct),
+			));
+			extra.push((other.endpoint, other.punch, other.link, task));
+		}
 		let bound = endpoint.local_addr().ok();
 		let local = bound.map_or_default(|a| a.to_string());
 		let port = bound.map_or(DEFAULT_PORT, |a| a.port());
@@ -763,6 +800,8 @@ pub(super) fn main(args: &[String]) -> ExitCode {
 		let mut started = host_key_json(&host);
 		started.insert(String::from("listening"), local.clone().into());
 		started.insert(String::from("relay"), relay_url.as_ref().map(ToString::to_string).into());
+		let urls: Vec<_> = relay_url.iter().chain(&args.extra_relays).map(ToString::to_string).collect();
+		started.insert(String::from("relays"), serde_json::json!(urls));
 		outln!("{}", serde_json::Value::Object(started));
 		let via = match &relay_url {
 			Some(url) => format!("relay {url}"),
@@ -818,6 +857,14 @@ pub(super) fn main(args: &[String]) -> ExitCode {
 		)
 		.await;
 		// After the closes, relayed clients' among them, went out.
+		for (other, puncher, other_link, task) in extra {
+			server.connections.gate.stop(&other, gate::STOP_GRACE).await;
+			puncher.stop();
+			if let Some(link) = other_link {
+				link.stop();
+			}
+			task.abort();
+		}
 		punch.stop();
 		if let Some(link) = &link {
 			link.stop();

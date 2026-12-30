@@ -95,6 +95,8 @@ pub struct Link {
 	pub addrs:       Vec<SocketAddr>,
 	/// Optional HTTPS origin for this endpoint's relay.
 	pub relay:       Option<url::Url>,
+	/// Other choices in the same QR. Only the selected origin is persisted.
+	pub alternatives: Vec<url::Url>,
 }
 
 /// Why a link is not a pairing link Tern takes.
@@ -156,12 +158,35 @@ pub(super) fn origin(value: &str) -> Result<url::Url, LinkError> {
 	Ok(url)
 }
 
-pub(super) fn configured() -> Result<Option<url::Url>, String> {
+const MAX_RELAYS: usize = 8;
+
+pub(super) fn explicit() -> Result<Option<url::Url>, String> {
 	match std::env::var("TERN_RELAY_URL") {
 		Ok(value) => origin(&value).map(Some).map_err(|e| e.to_string()),
 		Err(std::env::VarError::NotPresent) => Ok(None),
 		Err(e) => Err(e.to_string()),
 	}
+}
+
+fn origins(values: &[String]) -> Result<Vec<url::Url>, LinkError> {
+	let mut urls = Vec::new();
+	for value in values {
+		let url = origin(value)?;
+		if !urls.contains(&url) {
+			urls.push(url);
+		}
+		if urls.len() > MAX_RELAYS {
+			return Err(LinkError::BadRelay);
+		}
+	}
+	Ok(urls)
+}
+
+pub(super) fn configured() -> Result<Vec<url::Url>, String> {
+	if let Some(url) = explicit()? {
+		return Ok(vec![url]);
+	}
+	origins(&crate::settings::Settings::saved_relay_urls()).map_err(|e| e.to_string())
 }
 
 fn relay_path(id: NodeId) -> Option<std::path::PathBuf> {
@@ -220,7 +245,12 @@ impl Link {
 		}
 		let mut fields: [Option<String>; FIELDS.len()] = Default::default();
 		let mut alts = Vec::new();
+		let mut choices = Vec::new();
 		for (key, value) in parsed.query_pairs() {
+			if key == "relay_alt" {
+				choices.push(value.into_owned());
+				continue;
+			}
 			if key == ALT {
 				alts.push(value.into_owned());
 				continue;
@@ -235,6 +265,11 @@ impl Link {
 		}
 		let [v, id, fp, name, user, key, exp, addr, relay] = fields;
 		let relay = relay.as_deref().map(origin).transpose()?;
+		let alternatives = origins(&choices)?;
+		if !alternatives.is_empty() && (relay.is_none() || alternatives.len() >= MAX_RELAYS
+			|| relay.as_ref().is_some_and(|url| alternatives.contains(url))) {
+			return Err(LinkError::BadRelay);
+		}
 		if v.ok_or(LinkError::Missing("version"))? != VERSION {
 			return Err(LinkError::Version);
 		}
@@ -280,7 +315,7 @@ impl Link {
 			.map(|a| a.parse::<SocketAddr>().map_err(|_| LinkError::BadAddr))
 			.collect::<Result<_, _>>()?;
 		let expires = exp.and_then(|e| e.parse::<i64>().ok());
-		Ok(Self { id, fingerprint, name: name.to_owned(), user, secret, expires, addrs, relay })
+		Ok(Self { id, fingerprint, name: name.to_owned(), user, secret, expires, addrs, relay, alternatives })
 	}
 
 	/// The link as text (what the QR code encodes).
@@ -305,6 +340,9 @@ impl Link {
 		}
 		if let Some(url) = &self.relay {
 			query.append_pair("relay", url.as_str());
+			for other in &self.alternatives {
+				query.append_pair("relay_alt", other.as_str());
+			}
 		}
 		format!("{SCHEME}://pair?{}", query.finish())
 	}
@@ -747,7 +785,7 @@ pub fn restart_replaced_service() {
 /// user has no name; for people.
 #[cfg(desktop)]
 pub fn code(dir: &Path, now: i64) -> Result<(Link, Offer), String> {
-	let relay = configured()?;
+	let mut relays = configured()?.into_iter();
 	let (id, fingerprint) = host_key(dir).map_err(|e| {
 		stencil_i18n::tr!("files_carly.pair_sheet.the_host_key_e", e = stencil_i18n::Arg::display(&e))
 	})?;
@@ -773,7 +811,8 @@ pub fn code(dir: &Path, now: i64) -> Result<(Link, Offer), String> {
 		secret: offer.secret.clone(),
 		expires: Some(offer.expires),
 		addrs: network_addrs(),
-		relay,
+		relay: relays.next(),
+		alternatives: relays.collect(),
 	};
 	if link.to_url().len() > MAX_LINK {
 		return Err(LinkError::TooLong.to_string());
@@ -880,6 +919,7 @@ mod tests {
 			user: String::from("can"),
 			secret: URL_SAFE_NO_PAD.encode([9; SECRET_LEN]),
 			relay: None,
+			alternatives: Vec::new(),
 			expires: None,
 			addrs: vec![
 				SocketAddr::from(([100, 64, 1, 2], 8376)),
@@ -892,9 +932,12 @@ mod tests {
 	fn custom_relay_round_trip() {
 		let mut link = link();
 		link.relay = Some(origin("https://relay.example:8443").unwrap());
+		link.alternatives = vec![origin("https://my.omp.sh").unwrap()];
 		let url = link.to_url();
 		assert_eq!(Link::parse(&url).unwrap(), link);
 		assert!(Link::parse(&format!("{url}&relay=https://other.example")).is_err());
+		assert!(Link::parse(&format!("{url}&relay_alt=http://bad.example")).is_err());
+		assert_eq!(origins(&["https://one.example".into(), "https://one.example/".into()]).unwrap().len(), 1);
 		for bad in ["http://relay.example", "https://a:b@relay.example", "https://relay.example/node", "https://relay.example?q=1"] {
 			assert!(origin(bad).is_err());
 		}

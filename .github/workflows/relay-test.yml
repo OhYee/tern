@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(contains(github.event.head_commit.message, '[mac-only]') && '["macos-26"]' || '["macos-26","ubuntu-24.04"]') }}
+        os: ${{ fromJSON(contains(github.event.head_commit.message, '[mac-only]') && '["macos-15-intel"]' || '["macos-15-intel","ubuntu-24.04"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     env:
@@ -32,13 +32,25 @@ jobs:
       - name: Build and verify macOS app
         if: runner.os == 'macOS'
         run: |
-          test "$(uname -m)" = arm64
-          cargo build -p tern -p tern-tray --release --locked --features luau-jit
-          target/release/tern bundle --helper target/release/tern-tray --out "$RUNNER_TEMP"
+          rustup target add aarch64-apple-darwin
+          cargo build -p tern -p tern-tray --release --locked --features luau-jit --target aarch64-apple-darwin
+          bin=target/aarch64-apple-darwin/release
           app="$RUNNER_TEMP/Tern.app"
-          codesign --force --deep --sign - --entitlements app/tern/assets/macos-entitlements.plist "$app"
+          cp -R app/tern/assets/macos/Tern.app "$app"
+          helper="$app/Contents/Helpers/Tern Tray.app"
+          for bundle in "$app" "$helper"; do
+            mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
+            sed -i '' 's/@VERSION@/1.0.7/g' "$bundle/Contents/Info.plist"
+            cp app/tern/assets/icon/tern.icns "$bundle/Contents/Resources/"
+          done
+          cp LICENSE THIRD-PARTY-NOTICES.txt "$app/Contents/Resources/"
+          cp "$bin/tern" "$app/Contents/MacOS/tern"
+          cp "$bin/tern-tray" "$helper/Contents/MacOS/tern"
+          for bundle in "$helper" "$app"; do
+            lipo -verify_arch arm64 "$bundle/Contents/MacOS/tern"
+            codesign --force --sign - --entitlements app/tern/assets/macos-entitlements.plist "$bundle"
+          done
           codesign --verify --deep --strict "$app"
-          "$app/Contents/MacOS/tern" --version
           ditto -c -k --keepParent "$app" dist/Tern-Relay-macOS-arm64.zip
       - name: Build and verify Android APK
         if: runner.os == 'Linux'
@@ -58,6 +70,7 @@ jobs:
       - name: Check pairing links
         if: runner.os == 'macOS'
         run: |
+          set -o pipefail
           cargo test --locked -p tern --lib daemon::remote::pair::tests:: | tee "$RUNNER_TEMP/pair-tests.log"
           grep 'custom_relay_round_trip .* ok' "$RUNNER_TEMP/pair-tests.log"
           grep 'test result: ok' "$RUNNER_TEMP/pair-tests.log"

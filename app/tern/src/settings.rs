@@ -1016,6 +1016,8 @@ pub struct Settings {
 	/// Hosts stay saved either way (`daemon::remote::hosts`): off, Settings ›
 	/// Hosts lists them to connect by hand.
 	pub reconnect_hosts:         bool = true,
+	/// Ordered HTTPS origins. An omitted or empty list uses the official relay.
+	pub relay_urls:              Vec<String>,
 	/// A remote host that cannot be reached, or whose connection drops,
 	/// says so in a notice; off, only its status in the host lists does. A
 	/// connection the user just asked for still says why it failed.
@@ -1751,6 +1753,17 @@ impl Settings {
 			language: LanguagePref,
 		}
 		saved::<Saved>().language
+	}
+
+	/// Read the local relay preference without loading other UI state.
+	#[cfg(native)]
+	pub(crate) fn saved_relay_urls() -> Vec<String> {
+		#[derive(Default, Deserialize)]
+		#[serde(default)]
+		struct Saved {
+			relay_urls: Vec<String>,
+		}
+		saved::<Saved>().relay_urls
 	}
 
 	/// The saved settings the window's device opens for, or their defaults:

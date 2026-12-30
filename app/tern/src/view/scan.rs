@@ -90,6 +90,7 @@ enum ScanAction {
 	Close,
 	Retry,
 	ByAddress,
+	NextRelay,
 	Cancel,
 	Pair,
 	ClearOther,
@@ -109,6 +110,12 @@ fn mount_feed(app: &mut Tern, root: NodeId, feed: NodeId) {
 				ScanAction::Close => close(app),
 				ScanAction::Retry => start(app),
 				ScanAction::ByAddress => by_address(app),
+				ScanAction::NextRelay => {
+					if let Some(f) = &mut app.scan.found && f.relays.len() > 1 {
+						f.relays.rotate_left(1);
+						sync_phone(app);
+					}
+				},
 				ScanAction::Cancel => cancel(app),
 				ScanAction::Pair => pair(app),
 				ScanAction::ClearOther => {
@@ -127,6 +134,8 @@ fn mount_feed(app: &mut Tern, root: NodeId, feed: NodeId) {
 
 /// A code read on the phone, waiting for Pair or Cancel.
 struct Found {
+	/// Selected origin first, changed only by an explicit tap.
+	relays:  Vec<url::Url>,
 	/// The link as read.
 	url:     String,
 	/// What the user is being asked to trust.
@@ -537,6 +546,12 @@ fn sync_phone(app: &mut Tern) {
 					<div class="ps-group tn-pp-rows">
 						<div class="ps-row"><span class="ps-lbl">{tr!("stage.scan.acts_as")}</span><span class="ps-val">{f.user.as_str()}</span></div>
 						<div class="ps-row"><span class="ps-lbl">{tr!("stage.scan.host_key")}</span><span class="ps-val">{f.key.as_str()}</span></div>
+						if let Some(relay) = f.relays.first() {
+							<button class="ps-row tp-press" type="button" on:click={ScanAction::NextRelay} disabled={f.relays.len() == 1}>
+								<span class="ps-lbl">{if f.relays.len() > 1 { "Relay ↻" } else { "Relay" }}</span>
+								<span class="ps-val">{relay.origin().ascii_serialization()}</span>
+							</button>
+						}
 						if let Some(rest) = remaining {
 							<div class="ps-row">
 								<span class="ps-lbl">{tr!("stage.scan.code")}</span>
@@ -605,10 +620,8 @@ fn found(app: &mut Tern, url: String) {
 	touch::haptic(app, Haptic::Medium);
 	app.scan.found = Some(Found {
 		url,
-		name: match &link.relay {
-			Some(url) => format!("{} · {}", url.origin().ascii_serialization(), link.name),
-			None => link.name,
-		},
+		name: link.name,
+		relays: link.relay.into_iter().chain(link.alternatives).collect(),
 		user: link.user,
 		key: short_key(&link.fingerprint),
 		expires: link.expires,
@@ -673,7 +686,13 @@ fn pair(app: &mut Tern) {
 	};
 	touch::haptic(app, Haptic::Success);
 	phone_sheet::close(app);
-	super::pair::confirmed(app, &f.url);
+	if let Some(selected) = f.relays.first() && let Ok(mut link) = Link::parse(&f.url) {
+		link.relay = Some(selected.clone());
+		link.alternatives.clear();
+		super::pair::confirmed(app, &link.to_url());
+	} else {
+		super::pair::confirmed(app, &f.url);
+	}
 }
 
 /// Add a host by address: the Add host flow instead.
@@ -706,6 +725,8 @@ pub fn stage_code(app: &mut Tern, address: &str, left: u64) -> Result<(), String
 		name: name.to_owned(),
 		user: user.to_owned(),
 		secret: URL_SAFE_NO_PAD.encode([42; SECRET_LEN]),
+		relay: None,
+		alternatives: Vec::new(),
 		expires: (left > 0).then(|| now(app) + left as i64),
 		addrs: Vec::new(),
 	};
