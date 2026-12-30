@@ -35,10 +35,13 @@ jobs:
           export PATH="/usr/lib/llvm-18/bin:$PATH"
           command -v ld64.lld
           set -o pipefail
-          export CARGO_BUILD_JOBS=2 CARGO_PROFILE_CI_DEBUG=0
-          export CARGO_PROFILE_CI_LTO=off CARGO_PROFILE_CI_CODEGEN_UNITS=64
+          export CARGO_BUILD_JOBS=3 CARGO_PROFILE_CI_DEBUG=0 CARGO_PROFILE_CI_OPT_LEVEL=1
+          export CARGO_PROFILE_CI_LTO=off CARGO_PROFILE_CI_CODEGEN_UNITS=128
           df -h .
           free -h
+          while sleep 60; do free -h; df -h .; done &
+          monitor=$!
+          trap 'kill "$monitor" || true' EXIT
           env -u GITHUB_SHA TERN_TEST_ZIP_ONLY=1 bash tools/build/package-tern.sh macos-arm64 1.0.7 dist 2>&1 | tee "$RUNNER_TEMP/build.log"
           unzip -t dist/Tern-*.zip | tail -1
       - uses: actions/upload-artifact@v4

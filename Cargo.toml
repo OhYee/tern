@@ -1280,8 +1280,7 @@ rustflags = ["-Zlocation-detail=none", "--cfg=stencil_shipping"]
 # `ci`'s rustflags plus the parallel frontend: the tern entry `ci`
 # inherits from `release` would otherwise replace them.
 [profile.ci.package.tern]
-opt-level = 1
-rustflags = ["-Zlocation-detail=none", "--cfg=stencil_shipping", "-Zthreads=2"]
+rustflags = ["-Zlocation-detail=none", "--cfg=stencil_shipping", "-Zthreads=8"]
 
 # `release` with symbols kept for `samply`/Instruments.
 # `cargo build --profile release-profiling`.

@@ -343,7 +343,10 @@ macos-*)
 	linker=(--target="$triple" -mlinker-version=907 --ld-path="$ld")
 	cross=(env SDKROOT="$sdk" RUSTFLAGS="${linker[*]/#/-Clink-arg=}"
 		TERN_NO_EXPORTS=1 CARGO_PROFILE_CI_SPLIT_DEBUGINFO=packed CARGO_PROFILE_CI_STRIP=symbols)
-	build=(cargo build)
+		build=(cargo build)
+		if [[ ${TERN_TEST_ZIP_ONLY:-} == 1 ]]; then
+			build+=(--config 'profile.ci.package.tern.opt-level=0' --config 'profile.ci.package."*".opt-level=1')
+		fi
 	;;
 windows-*)
 	products+=(-p tern-console --bin tern-console)
