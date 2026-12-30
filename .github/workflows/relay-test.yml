@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: relay-test-${{ github.ref }}
+  group: relay-test-${{ github.ref }}-${{ contains(github.event.head_commit.message, '[mac-only]') }}
   cancel-in-progress: true
 jobs:
   package:
@@ -14,11 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: macos-15
-            target: macos-arm64
-          - os: ubuntu-24.04
-            target: android-arm64
+        os: ${{ fromJSON(contains(github.event.head_commit.message, '[mac-only]') && '["macos-26"]' || '["macos-26","ubuntu-24.04"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     env:
@@ -55,7 +51,7 @@ jobs:
       - run: cd dist && shasum -a 256 Tern-* > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: tern-relay-${{ matrix.target }}-${{ github.sha }}
+          name: tern-relay-${{ runner.os == 'macOS' && 'macos-arm64' || 'android-arm64' }}-${{ github.sha }}
           path: dist/
           retention-days: 14
           if-no-files-found: error
