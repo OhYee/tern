@@ -1,0 +1,61 @@
+name: Relay test packages
+on:
+  push:
+    branches: [test/self-hosted-relay]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: relay-test-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  package:
+    if: github.repository == 'OhYee/tern'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: macos-arm64
+          - os: ubuntu-24.04
+            target: android-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      RUSTUP_TOOLCHAIN: nightly-2026-12-13
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          mkdir dist
+      - name: Build and verify macOS app
+        if: runner.os == 'macOS'
+        run: |
+          test "$(uname -m)" = arm64
+          cargo build -p tern -p tern-tray --release --locked --features luau-jit
+          target/release/tern bundle --helper target/release/tern-tray --out "$RUNNER_TEMP"
+          app="$RUNNER_TEMP/Tern.app"
+          codesign --force --deep --sign - --entitlements app/tern/assets/macos-entitlements.plist "$app"
+          codesign --verify --deep --strict "$app"
+          "$app/Contents/MacOS/tern" --version
+          ditto -c -k --keepParent "$app" dist/Tern-Relay-macOS-arm64.zip
+      - name: Build and verify Android APK
+        if: runner.os == 'Linux'
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' 'ndk;27.1.12297006'
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.1.12297006"
+          bash tools/android/build.sh --profile release --target aarch64-linux-android -- --no-default-features --features devtools --locked
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify target/android/Tern.apk
+          cp target/android/Tern.apk dist/Tern-Relay-Android-arm64.apk
+      - run: cd dist && shasum -a 256 Tern-* > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tern-relay-${{ matrix.target }}-${{ github.sha }}
+          path: dist/
+          retention-days: 14
+          if-no-files-found: error
