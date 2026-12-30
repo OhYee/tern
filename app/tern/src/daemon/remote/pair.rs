@@ -929,6 +929,25 @@ mod tests {
 	}
 
 	#[test]
+	fn v107_pairing_compatibility() {
+		// A v1.0.7-shaped fixture with a synthetic code. No live pairing offer.
+		let old = concat!(
+			"tern://pair?v=1&id=afitzbxmxoitirrzgoucov67ydaozax2elc65mui5coujj72zwkpc",
+			"&fp=SHA256%3AUTyG7LuRNEY5M6gnV9%2FAwOyC%2BiLF7rKI6J1Ep%2FrNlPE",
+			"&name=RelayFixture&user=demo&key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+			"&exp=1900000000&addr=192.0.2.20%3A8376&alt=192.0.2.21%3A8376"
+		);
+		let mut parsed = Link::parse(old).expect("the legacy code still pairs");
+		assert!(parsed.relay.is_none() && parsed.alternatives.is_empty());
+		assert_eq!(parsed.to_url(), old);
+		parsed.relay = Some(origin("https://my.omp.sh").unwrap());
+		parsed.alternatives.push(origin("https://relay.example.com").unwrap());
+		let new = parsed.to_url();
+		assert_eq!(new.split_once("&relay=").unwrap().0, old);
+		assert_eq!(Link::parse(&new).unwrap(), parsed);
+	}
+
+	#[test]
 	fn custom_relay_round_trip() {
 		let mut link = link();
 		link.relay = Some(origin("https://relay.example:8443").unwrap());

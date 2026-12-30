@@ -566,6 +566,10 @@ macos-*)
 	fi
 	# The stapled bundle: installed Terns update from this.
 	(cd "$stage/bundle" && zip -qry -X "$archive" Tern.app)
+	if [[ ${TERN_TEST_ZIP_ONLY:-} == 1 ]]; then
+		echo "$archive"
+		exit 0
+	fi
 	# The disk image: the bundle and an Applications link to drag it onto.
 	mkdir "$stage/image"
 	cp -a "$app" "$stage/image/"

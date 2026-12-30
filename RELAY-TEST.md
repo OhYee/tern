@@ -1,5 +1,20 @@
 # Self-hosted relay test builds
 
+## Compatibility with stock 1.0.7
+
+| Serving host | Client | Expected route |
+| --- | --- | --- |
+| Stock, default | Fork, fresh profile | No relay fields. Use official relay or direct UDP. |
+| Stock, custom `--relay` | Fork | Set the same origin on the client. The old QR cannot advertise it. |
+| Fork, official plus custom | Stock | Stock ignores both new fields. Keep the official relay registered for fallback. |
+| Fork, custom only | Stock | Only direct paths work. No automatic registration with the official relay. |
+| Fork, multiple | Fork | One QR. Select a relay that the host is registered on. |
+
+The app version and WebSocket protocol version are independent. This test
+targets v1.0.7 clients with hybrid IDs, not older relay protocols. The original
+v1 fields come first and are unchanged. A code never swaps the host key for a
+relay identity. Test with a fresh profile to exclude remembered direct paths.
+
 These experimental v1.0.7 builds use an optional HTTPS origin in the existing
 pairing URL. The host ID, fingerprint, short-lived pairing code, expiry and
 direct address candidates use the upstream format. No additional discovery
